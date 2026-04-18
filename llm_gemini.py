@@ -106,6 +106,11 @@ NO_MEDIA_RESOLUTION_MODELS = {
     "gemma-3n-e4b-it",
 }
 
+INCLUDE_THOUGHTS_MODELS = {
+    "gemma-4-26b-a4b-it",
+    "gemma-4-31b-it",
+}
+
 
 class MediaResolution(str, Enum):
     """Allowed media resolution values for Gemini models."""
@@ -221,6 +226,7 @@ def register_models(register):
     ):
         can_google_search = model_id in GOOGLE_SEARCH_MODELS
         can_thinking_budget = model_id in THINKING_BUDGET_MODELS
+        can_thinking = model_id in INCLUDE_THOUGHTS_MODELS
         thinking_levels = MODEL_THINKING_LEVELS.get(model_id)
         can_vision = model_id not in NO_VISION_MODELS
         can_schema = "flash-thinking" not in model_id and "gemma-3" not in model_id
@@ -234,6 +240,7 @@ def register_models(register):
                 thinking_levels=thinking_levels,
                 can_schema=can_schema,
                 can_media_resolution=can_media_resolution,
+                can_thinking=can_thinking,
             ),
             AsyncGeminiPro(
                 model_id,
@@ -243,6 +250,7 @@ def register_models(register):
                 thinking_levels=thinking_levels,
                 can_schema=can_schema,
                 can_media_resolution=can_media_resolution,
+                can_thinking=can_thinking,
             ),
             aliases=(model_id,),
         )
@@ -437,6 +445,7 @@ class _SharedGemini:
         thinking_levels=None,
         can_schema=False,
         can_media_resolution=True,
+        can_thinking=False,
     ):
         self.model_id = "gemini/{}".format(gemini_model_id)
         self.gemini_model_id = gemini_model_id
@@ -445,6 +454,7 @@ class _SharedGemini:
         self.can_thinking_budget = can_thinking_budget
         self.thinking_levels = thinking_levels
         self.can_media_resolution = can_media_resolution
+        self.can_thinking = can_thinking or can_thinking_budget or bool(thinking_levels)
 
         # Build Options class dynamically based on capabilities
         extra_fields = {}
@@ -479,6 +489,15 @@ class _SharedGemini:
                 Optional[ThinkingLevelEnum],
                 Field(
                     description=f"Indicates the thinking level. Can be {level_choices}.",
+                    default=None,
+                ),
+            )
+
+        if self.can_thinking:
+            extra_fields["include_thoughts"] = (
+                Optional[bool],
+                Field(
+                    description="Include the model's thoughts in the output",
                     default=None,
                 ),
             )
@@ -647,6 +666,11 @@ class _SharedGemini:
                 thinking_level = thinking_level.value
             generation_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
 
+        if getattr(prompt.options, "include_thoughts", None) is not None:
+            if "thinkingConfig" not in generation_config:
+                generation_config["thinkingConfig"] = {}
+            generation_config["thinkingConfig"]["includeThoughts"] = prompt.options.include_thoughts
+
         config_map = {
             "temperature": "temperature",
             "max_output_tokens": "maxOutputTokens",
@@ -690,6 +714,13 @@ class _SharedGemini:
         return body
 
     def process_part(self, part, response):
+        include_thoughts = getattr(response.prompt.options, "include_thoughts", None)
+        if include_thoughts is None:
+            include_thoughts = True
+
+        if part.get("thought") and not include_thoughts:
+            return ""
+
         if "functionCall" in part:
             tool_call = llm.ToolCall(
                 name=part["functionCall"]["name"],
